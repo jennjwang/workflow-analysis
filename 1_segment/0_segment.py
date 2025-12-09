@@ -27,12 +27,13 @@ from utils import call_openai  # type: ignore
 
 # Constants
 MAX_DIFF = 10_000.0
-REMERGE_THRESHOLD = 3.0
+REMERGE_SIM_THRESHOLD = 0.7  # min probability (0-1) that two screens are same session
 
-NEURAL_PROMPT = """Your task is to determine if the two computer screens are part of the same coding session.
+NEURAL_PROMPT = """Your task is to determine if the two computer screens are part of the same user action.
 For each screen, identify the primary coding activity (IDE/editor, terminal command, browser-based coding tool, etc.).
-Then compare the two screens. If they reflect the same coding session or workflow, output 'YES'. Otherwise, output 'NO'."""
-
+Then compare the two screens.
+- Return ONLY a number between 0 and 1.
+- 1.0 means they are certainly the same coding subtasks/actions; 0.0 means certainly a different subtask/action."""
 
 # ---------------------------------------------------------------------------
 # Image helpers
@@ -77,13 +78,16 @@ def mse(image_path1: str | None, image_path2: str | None) -> float:
 
 
 def neural(image1: str | None, image2: str | None) -> float:
-    """LLM-based similarity: 0.0 means same software, 1.0 otherwise."""
+    """
+    LLM-based similarity: returns probability (0.0-1.0) that the two screens
+    are the same session. Higher = more similar.
+    """
     if image1 is None or image2 is None:
-        return MAX_DIFF
+        return 0.0
     path1 = _resolve_image_path(image1)
     path2 = _resolve_image_path(image2)
     if path1 is None or path2 is None:
-        return MAX_DIFF
+        return 0.0
     
     data1 = path1.read_bytes()
     data2 = path2.read_bytes()
@@ -103,8 +107,17 @@ def neural(image1: str | None, image2: str | None) -> float:
         response = call_openai(prompt=NEURAL_PROMPT, content=content)
     except Exception as exc:  # pragma: no cover
         print(f"[ERROR] call_openai failed: {exc}")
-        return MAX_DIFF
-    return 0.0 if isinstance(response, str) and "YES" in response.upper() else 1.0
+        return 0.0
+
+    # Parse first float in response and clamp to [0, 1]
+    if isinstance(response, str):
+        import re
+
+        match = re.search(r"([0-9]*\\.?[0-9]+)", response)
+        if match:
+            val = float(match.group(1))
+            return max(0.0, min(1.0, val))
+    return 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -264,44 +277,41 @@ def get_state_similarity_neural(
 
 def remerge_segments(
     segments: list[dict[str, Any]],
-    length_threshold: float,
+    sim_threshold: float,
     verbose: bool = False,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], bool]:
     if len(segments) <= 1:
-        return segments
+        return segments, False
     merged: list[dict[str, Any]] = []
     idx = 0
+    changed = False
     while idx < len(segments) - 1:
         curr = segments[idx]
         nxt = segments[idx + 1]
-        if min(node_length(curr), node_length(nxt)) < length_threshold:
-            diff = get_state_similarity_neural(nxt, curr)
-            if diff == 0.0:
-                merged.append(merge_nodes([curr, nxt]))
-                idx += 2
-                if verbose:
-                    print(f"[REMERGE] merged segments {idx-1} and {idx}")
-                continue
+        prob_same = get_state_similarity_neural(nxt, curr)
+        if prob_same >= sim_threshold:
+            merged.append(merge_nodes([curr, nxt]))
+            idx += 2
+            changed = True
+            if verbose:
+                print(f"[REMERGE] merged segments {idx-1} and {idx} (p_same={prob_same:.2f})")
+            continue
         merged.append(curr)
         idx += 1
     if idx == len(segments) - 1:
         merged.append(segments[idx])
-    return merged
+    return merged, changed
 
 
 def remerge_segments_iterative(
     segments: list[dict[str, Any]],
-    length_threshold: float,
+    sim_threshold: float,
     verbose: bool = False,
 ) -> list[dict[str, Any]]:
-    prev_lengths = [node_length(seg) for seg in segments]
-    while prev_lengths and min(prev_lengths) < length_threshold:
-        segments = remerge_segments(segments, length_threshold, verbose)
-        new_lengths = [node_length(seg) for seg in segments]
-        if new_lengths == prev_lengths:
-            break
-        prev_lengths = new_lengths
-    return segments
+    while True:
+        segments, changed = remerge_segments(segments, sim_threshold, verbose)
+        if not changed:
+            return segments
 
 
 # ---------------------------------------------------------------------------
@@ -343,18 +353,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Segment a processed trajectory into raw nodes.")
     parser.add_argument("--trajectory", type=Path, required=True, help="Path to processed_trajectory.json.")
     parser.add_argument(
-        "--output",
-        type=Path,
-        default=None,
-        help="Path to write all segments as a single JSON list.",
-    )
-    parser.add_argument(
-        "--output-dir",
-        type=Path,
-        default=None,
-        help="Directory to write each segment as <index>.json.",
-    )
-    parser.add_argument(
         "--threshold",
         type=float,
         default=1_000.0,
@@ -374,7 +372,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--do-remerge",
         action="store_true",
-        help="Enable LLM-based re-merging of short adjacent segments.",
+        help="Enable LLM-based re-merging of adjacent segments.",
+    )
+    parser.add_argument(
+        "--remerge-sim-threshold",
+        type=float,
+        default=REMERGE_SIM_THRESHOLD,
+        help="Minimum probability (0-1) that adjacent segments are same session to merge.",
     )
     parser.add_argument("--verbose", action="store_true", help="Print debug information.")
     return parser
@@ -416,21 +420,33 @@ def run_segmentation(args: argparse.Namespace) -> list[dict[str, Any]]:
     if threshold_source and args.verbose:
         print(f"[AUTO] threshold set to {threshold:.2f} via {threshold_source}")
 
-    # Segment the trajectory
+    # Segment the trajectory (MSE-based)
     segments = segment_per_step(nodes, threshold, args.verbose)
+
+    # Save MSE segments
+    output_file_mse = trajectory_path.with_name(f"{trajectory_path.stem}_segments_mse.json")
+    output_dir_mse = trajectory_path.with_name(f"{trajectory_path.stem}_segments_mse")
+    save_segments(
+        segments,
+        output_file=output_file_mse.expanduser().resolve(),
+        output_dir=output_dir_mse.expanduser().resolve(),
+    )
 
     # Optionally re-merge short segments using LLM
     if args.do_remerge:
-        segments = remerge_segments_iterative(segments, REMERGE_THRESHOLD, args.verbose)
+        segments = remerge_segments_iterative(
+            segments,
+            args.remerge_sim_threshold,
+            args.verbose,
+        )
 
-    output_file = args.output
-    if output_file is None and args.output_dir is None:
-        default_name = trajectory_path.with_name(f"{trajectory_path.stem}_segments.json")
-        output_file = default_name
+    # Default outputs after neural remerge (or same as MSE if remerge disabled)
+    output_file = trajectory_path.with_name(f"{trajectory_path.stem}_segments.json")
+    output_dir = trajectory_path.with_name(f"{trajectory_path.stem}_segments")
     save_segments(
         segments,
-        output_file=output_file.expanduser().resolve() if output_file else None,
-        output_dir=args.output_dir.expanduser().resolve() if args.output_dir else None,
+        output_file=output_file.expanduser().resolve(),
+        output_dir=output_dir.expanduser().resolve(),
     )
 
     if used_scores:
