@@ -6,15 +6,15 @@ import argparse
 import json
 import os
 import re
-import sys
 from pathlib import Path
 
 import requests
 
-# Add parent directory to path for utils import
-sys.path.insert(0, str(Path(__file__).parent.parent))
+# Initialize package (sets up sys.path)
+_init_path = Path(__file__).parent / "__init__.py"
+exec(_init_path.read_text())
 
-from utils import call_openai
+from utils import call_openai, download_and_encode_image, load_json, save_json
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -46,8 +46,7 @@ def load_issue_json(issue_dir: Path) -> dict | None:
         return None
     
     try:
-        content = issue_json_path.read_text(encoding="utf-8")
-        return json.loads(content)
+        return load_json(issue_json_path)
     except (OSError, json.JSONDecodeError) as e:
         print(f"Error loading issue.json from {issue_dir}: {e}")
         return None
@@ -120,7 +119,7 @@ def extract_image_urls(text: str | None) -> list[str]:
 
 
 def summarize_with_llm(body: str | None, image_urls: list[str] | None = None, model_name: str = "gpt-4o") -> str:
-    """Summarize issue body using LLM, including image URLs if provided."""
+    """Summarize issue body using LLM, including images if provided."""
     if not body or not body.strip():
         return ""
     
@@ -129,13 +128,20 @@ def summarize_with_llm(body: str | None, image_urls: list[str] | None = None, mo
         "Describe the task that the contributor is asked to complete. Be specific in the description."
     )
     
-    content = body.strip()
+    # Build content as a list (can include text and images)
+    content: list[dict[str, Any]] = [{"type": "text", "text": body.strip()}]
     
-    # Append image URLs to content if available
+    # Download and encode images if available
     if image_urls:
-        content += "\n\nImages referenced in this issue:\n"
+        content.append({"type": "text", "text": "\n\nImages referenced in this issue:"})
         for i, url in enumerate(image_urls, 1):
-            content += f"{i}. {url}\n"
+            encoded = download_and_encode_image(url)
+            if encoded:
+                content.append({"type": "text", "text": f"Image {i}:"})
+                content.append(encoded)
+            else:
+                # Fallback to URL if download fails
+                content.append({"type": "text", "text": f"Image {i} (URL): {url}"})
     
     summary = call_openai(prompt=prompt, content=content, model_name=model_name)
     return summary.strip() if summary else ""
@@ -152,7 +158,7 @@ def update_issue_json(issue_dir: Path, summary: dict) -> None:
     # Merge summary data into existing data
     existing.update(summary)
     
-    issue_json_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    save_json(existing, issue_json_path)
     print(f"Updated {issue_json_path}")
 
 

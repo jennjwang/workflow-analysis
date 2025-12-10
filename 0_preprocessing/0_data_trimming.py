@@ -8,10 +8,17 @@ import json
 import os
 import re
 import sqlite3
+import sys
 from pathlib import Path
+
+# Initialize package (sets up sys.path)
+_init_path = Path(__file__).parent / "__init__.py"
+exec(_init_path.read_text())
 
 from dotenv import load_dotenv
 from supabase import create_client
+
+from utils import load_json, save_json
 
 load_dotenv()
 
@@ -173,18 +180,16 @@ def _write_issue_metadata_file(issue_dir: Path, entry: dict) -> None:
     # Merge with existing metadata if present
     existing = entry.copy()
     if metadata_path.exists():
-        content = metadata_path.read_text(encoding="utf-8")
-        if content.strip():
-            try:
-                existing_data = json.loads(content)
-                # Preserve existing fields not in entry
-                for key, value in existing_data.items():
-                    if key not in existing:
-                        existing[key] = value
-            except json.JSONDecodeError:
-                pass
+        try:
+            existing_data = load_json(metadata_path)
+            # Preserve existing fields not in entry
+            for key, value in existing_data.items():
+                if key not in existing:
+                    existing[key] = value
+        except (OSError, json.JSONDecodeError):
+            pass
     
-    metadata_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    save_json(existing, metadata_path)
     print(f"Wrote metadata to {metadata_path}")
 
 

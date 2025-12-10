@@ -7,6 +7,11 @@ import os
 import re
 import shutil
 import argparse
+from pathlib import Path
+
+# Initialize package (sets up sys.path)
+_init_path = Path(__file__).parent / "__init__.py"
+exec(_init_path.read_text())
 
 import pandas as pd
 from sqlalchemy import create_engine, text
@@ -334,7 +339,7 @@ def get_modifier_name(action: str) -> str:
 
 
 _BASE_HOTKEY_SUFFIXES = {
-    "c", "v", "x", "z", "s", "a", "enter", "k", "p", "/", "f", "g", "d", "l", "t", "w", "n", "q",
+    "c", "v", "x", "z", "s", "a", "enter", "k", "p", "/", "f", "g", "d", "l", "t", "w", "n", "q", "o"
     "shift+z", "shift+/", "shift+p", "shift+n", "shift+t", "shift+w",
     "shift+[", "shift+]", "shift+\\", "shift+{", "shift+}",
 }
@@ -405,7 +410,18 @@ def combine_modifier_key_combos(action_list: list[dict]) -> list[dict]:
                 result.append(current)
                 continue
 
+            # Don't combine if the next key is already a combo (contains '+')
+            if '+' in normalized_key:
+                result.append(current)
+                continue
+
             combined_key = f"{modifier_name.lower()}+{normalized_key}"
+            
+            # Only combine if the combo exists in HOTKEY_COMBOS
+            if combined_key not in HOTKEY_COMBOS:
+                result.append(current)
+                continue
+            
             combined_action = f"key_press('{combined_key}')"
             combined_dict = {
                 "action": combined_action,

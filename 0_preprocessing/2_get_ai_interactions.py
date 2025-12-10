@@ -11,6 +11,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
+# Initialize package (sets up sys.path)
+_init_path = Path(__file__).parent / "__init__.py"
+exec(_init_path.read_text())
+
 
 @dataclass
 class LogEntry:
@@ -505,11 +509,18 @@ def extract_ai_timeline(log_path: str, output_path: Optional[str], indent: int =
     }
 
     if output_path:
-        output_dir = os.path.dirname(output_path)
-        if output_dir:
-            os.makedirs(output_dir, exist_ok=True)
-        with open(output_path, "w", encoding="utf-8") as fw:
-            json.dump(result, fw, indent=indent if indent is None or indent >= 0 else None)
+        from pathlib import Path
+        from utils import save_json
+        
+        output_file = Path(output_path)
+        # Handle custom indent (save_json defaults to 2, but we allow None/0)
+        if indent is None or indent < 0:
+            # Use custom formatting for no indent
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+            with output_file.open("w", encoding="utf-8") as fw:
+                json.dump(result, fw, indent=None)
+        else:
+            save_json(result, output_file)
         print(f"Saved AI timeline to: {output_path}")
 
     print(f"Extracted {len(ai_timeline)} AI events from {len(log_paths)} log files.")
@@ -535,8 +546,10 @@ def annotate_nodes_with_ai(
     trajectory_path: str, ai_events: List[dict], output_path: Optional[str] = None
 ) -> None:
     """Annotate action nodes with AI events that fall within their time window."""
-    with open(trajectory_path, "r", encoding="utf-8") as fh:
-        traj = json.load(fh)
+    from pathlib import Path
+    from utils import load_json, save_json
+    
+    traj = load_json(Path(trajectory_path))
 
     action_nodes = _collect_action_nodes(traj)
     relevant_events = [
@@ -565,9 +578,8 @@ def annotate_nodes_with_ai(
         if matched:
             node["ai_events"] = matched
 
-    out_path = output_path or trajectory_path
-    with open(out_path, "w", encoding="utf-8") as fh:
-        json.dump(traj, fh, indent=2)
+    out_path = Path(output_path or trajectory_path)
+    save_json(traj, out_path)
     print(f"Annotated trajectory written to: {out_path}")
 
 

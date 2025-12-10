@@ -194,3 +194,66 @@ class SequenceNode:
         if path is not None:
             json.dump(data, open(path, 'w'))
         return data
+
+# % Node Utilities (for dict-based nodes)
+
+import copy
+from typing import Any, Sequence
+
+
+def state_path(node: dict[str, Any], reverse: bool = False) -> str | None:
+    """Get the state path (before or after) from a node dict."""
+    state = node.get("state") or {}
+    first = state.get("after") if reverse else state.get("before")
+    second = state.get("before") if reverse else state.get("after")
+    return first or second
+
+
+def clone_node(node: dict[str, Any]) -> dict[str, Any]:
+    """Deep copy a node dict."""
+    return copy.deepcopy(node)
+
+
+def wrap_sequence(nodes: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Wrap a list of nodes in a sequence node."""
+    return {"node_type": "sequence", "nodes": [clone_node(node) for node in nodes]}
+
+
+def get_first_action(node: dict[str, Any]) -> dict[str, Any] | None:
+    """Recursively find the first action node in a node tree."""
+    if node.get("node_type") == "action":
+        return node
+    for child in node.get("nodes", []):
+        found = get_first_action(child)
+        if found is not None:
+            return found
+    return None
+
+
+def get_last_action(node: dict[str, Any]) -> dict[str, Any] | None:
+    """Recursively find the last action node in a node tree."""
+    if node.get("node_type") == "action":
+        return node
+    for child in reversed(node.get("nodes", [])):
+        found = get_last_action(child)
+        if found is not None:
+            return found
+    return None
+
+
+def node_length(node: dict[str, Any]) -> int:
+    """Recursively compute the total number of action nodes in a node tree."""
+    if node.get("node_type") == "action":
+        return 1
+    return sum(node_length(child) for child in node.get("nodes", []))
+
+
+def merge_nodes(nodes: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Merge nodes while preserving sequence structure and state."""
+    merged: list[dict[str, Any]] = []
+    for node in nodes:
+        # Keep sequences intact instead of flattening them
+        merged.append(clone_node(node))
+    return wrap_sequence(merged)
+
+

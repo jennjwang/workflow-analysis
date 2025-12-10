@@ -1,8 +1,14 @@
-"""Utility helpers for action parsing."""
+"""Utility helpers for action parsing, image processing, and file I/O."""
 
 from __future__ import annotations
 
+import base64
+import json
 import re
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
 
 
 def is_click_action(action: str) -> bool:
@@ -110,13 +116,14 @@ def call_openai(prompt: str, content = None, model_name: str = "gpt-4o") -> str:
     client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
     # print(f"[MODEL]Calling {model_name} with prompt: {prompt} and content: {content}")
     try:
+        temp = 1 if model_name.startswith("gpt-5") else 0.0
         response = client.chat.completions.create(
             model=model_name,
             messages=[
                 {"role": "system", "content": prompt},
                 {"role": "user", "content": content},
             ],
-            temperature=0.0,
+            temperature=temp,
         )
         print(f"[MODEL]Response: {response.choices[0].message.content}")
         return response.choices[0].message.content
@@ -137,7 +144,7 @@ def call_claude(prompt: str, *, content = None, model_name: str = "claude-sonnet
             max_tokens=4096,
             system=prompt,
             messages=[{"role": "user", "content": content}],
-            temperature=0.0,
+            temperature=0
         )
         print(f"[MODEL]Response: {response.content[0].text}")
         return response.content[0].text
@@ -180,4 +187,192 @@ def call_gemini(prompt: str, *, content = None, model_name: str = "gemini-1.5-pr
         print(f"Error calling {model_name}: {type(e)}")
         print(f"Error: {e}")
         return ""
+
+
+# ---------------------------------------------------------------------------
+# Image helpers
+
+MIME_MAP = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+
+
+def resolve_image_path(path: str | None, fallback_dir: Path | None = None) -> Path | None:
+    """
+    Resolve an image file path.
+    
+    Args:
+        path: Image path string (can be None)
+        fallback_dir: Optional directory to check if the path doesn't exist
+        
+    Returns:
+        Resolved Path if found, None otherwise
+    """
+    if not path:
+        return None
+    candidate = Path(path)
+    if candidate.exists():
+        return candidate
+    if fallback_dir is not None:
+        fallback = fallback_dir / candidate.name
+        if fallback.exists():
+            return fallback
+    return None
+
+
+def load_image(path: str | None, fallback_dir: Path | None = None) -> Image.Image | None:
+    """
+    Load an image file as a PIL Image object.
+    
+    Args:
+        path: Image path string (can be None)
+        fallback_dir: Optional directory to check if the path doesn't exist
+        
+    Returns:
+        PIL Image in RGB mode, or None if loading fails
+    """
+    resolved = resolve_image_path(path, fallback_dir)
+    if resolved is None:
+        return None
+    try:
+        with Image.open(resolved) as img:
+            return img.convert("RGB")
+    except FileNotFoundError:
+        return None
+    except Exception as exc:  # pragma: no cover - best effort logging
+        print(f"[ERROR] Unable to open {resolved}: {exc}")
+        return None
+
+
+def encode_image_for_llm(path: Path) -> dict[str, Any] | None:
+    """
+    Encode an image file as a base64 data URL for LLM API calls.
+    
+    Args:
+        path: Path to the image file
+        
+    Returns:
+        Dictionary with OpenAI-compatible image_url format, or None if encoding fails
+    """
+    try:
+        data = path.read_bytes()
+    except Exception as exc:  # pragma: no cover - defensive
+        print(f"[WARN] Unable to read image {path}: {exc}")
+        return None
+    mime = MIME_MAP.get(path.suffix.lower(), "image/png")
+    encoded = base64.b64encode(data).decode("ascii")
+    return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
+
+
+def download_and_encode_image(url: str) -> dict[str, Any] | None:
+    """
+    Download an image from a URL and encode it for LLM API calls.
+    
+    Args:
+        url: HTTP/HTTPS URL to the image
+        
+    Returns:
+        Dictionary with OpenAI-compatible image_url format, or None if download/encoding fails
+    """
+    try:
+        import requests
+        from urllib.parse import urlparse
+        
+        response = requests.get(url, timeout=30, stream=True)
+        response.raise_for_status()
+        
+        # Determine MIME type from Content-Type header or URL extension
+        content_type = response.headers.get("Content-Type", "")
+        if content_type.startswith("image/"):
+            mime = content_type
+        else:
+            # Fallback to extension-based detection
+            parsed = urlparse(url)
+            ext = Path(parsed.path).suffix.lower()
+            mime = MIME_MAP.get(ext, "image/png")
+        
+        # Read image data
+        data = response.content
+        encoded = base64.b64encode(data).decode("ascii")
+        return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
+    except Exception as exc:  # pragma: no cover - defensive
+        print(f"[WARN] Unable to download/encode image from {url}: {exc}")
+        return None
+
+
+# ---------------------------------------------------------------------------
+# JSON I/O helpers
+
+def load_json(path: Path) -> Any:
+    """
+    Load JSON data from a file.
+    
+    Args:
+        path: Path to the JSON file
+        
+    Returns:
+        Parsed JSON data
+    """
+    with path.open() as fh:
+        return json.load(fh)
+
+
+def save_json(data: Any, path: Path, indent: int = 2) -> None:
+    """
+    Save data as JSON to a file.
+    
+    Args:
+        data: Data to serialize as JSON
+        path: Path to write the JSON file
+        indent: Number of spaces for indentation (default: 2)
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as fh:
+        json.dump(data, fh, indent=indent)
+        fh.write("\n")
+
+
+def extract_segments(data: Any) -> list[dict[str, Any]]:
+    """
+    Extract segments from various data structures.
+    
+    Args:
+        data: Can be a list of segments, a dict with "segments" key, or a single sequence node
+        
+    Returns:
+        List of segment dictionaries
+    """
+    if isinstance(data, list):
+        # Direct list of segments
+        return data
+    elif isinstance(data, dict):
+        # Check for segments key
+        if "segments" in data:
+            return data["segments"]
+        # Check if it's a single sequence node
+        elif data.get("node_type") == "sequence":
+            return [data]
+    return []
+
+
+def save_segments(
+    segments: list[dict[str, Any]],
+    *,
+    output_file: Path | None,
+    output_dir: Path | None,
+) -> None:
+    """
+    Save segments both as a single JSON file and as individual files in a directory.
+    
+    Args:
+        segments: List of segment dictionaries to save
+        output_file: Optional path to save all segments as a single JSON file
+        output_dir: Optional directory path to save each segment as a separate JSON file (0.json, 1.json, etc.)
+    """
+    if output_file is None and output_dir is None:
+        return
+    if output_file is not None:
+        save_json(segments, output_file)
+    if output_dir is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        for idx, segment in enumerate(segments):
+            save_json(segment, output_dir / f"{idx}.json")
 
