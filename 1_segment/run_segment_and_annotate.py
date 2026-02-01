@@ -119,8 +119,8 @@ def run_segmentation(args: argparse.Namespace) -> Path:
     
     result = subprocess.run(cmd, check=True)
     
-    # Determine output file path
-    output_file = trajectory_path.with_name(f"{trajectory_path.stem}_segments.json")
+    # Determine output file path (using new organized structure)
+    output_file = trajectory_path.parent / "1_segment" / "segments.json"
     
     if not output_file.exists():
         raise FileNotFoundError(
@@ -154,7 +154,13 @@ def run_annotation(segments_file: Path, args: argparse.Namespace) -> None:
     
     result = subprocess.run(cmd, check=True)
     
-    output_file = segments_file.with_name(f"{segments_file.stem}_annotated.json")
+    # Annotation script outputs to same directory as input (1_segment/)
+    output_file = segments_file.parent / "annotated.json"
+    if not output_file.exists():
+        raise FileNotFoundError(
+            f"Annotation output file not found: {output_file}. "
+            f"Annotation may have failed."
+        )
     print(f"[ANNOTATE] Annotation complete. Output: {output_file}")
 
 
@@ -167,9 +173,9 @@ def main() -> None:
         if not args.skip_segmentation:
             segments_file = run_segmentation(args)
         else:
-            # Use expected output file name
+            # Use expected output file name (using new organized structure)
             trajectory_path = args.trajectory.expanduser().resolve()
-            segments_file = trajectory_path.with_name(f"{trajectory_path.stem}_segments.json")
+            segments_file = trajectory_path.parent / "1_segment" / "segments.json"
             if not segments_file.exists():
                 raise FileNotFoundError(
                     f"Segments file not found: {segments_file}. "

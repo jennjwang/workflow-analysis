@@ -508,9 +508,14 @@ def main() -> None:
     args = parser.parse_args()
 
     input_path = args.input.expanduser().resolve()
-    output_path = args.output
-    if output_path is None:
-        output_path = input_path.with_name(f"{input_path.stem}_annotated.json")
+    # Output to the same directory as the input file
+    output_base = input_path.parent
+    output_base.mkdir(parents=True, exist_ok=True)
+    
+    if args.output:
+        output_path = Path(args.output).expanduser().resolve()
+    else:
+        output_path = output_base / "annotated.json"
     output_path = output_path.expanduser().resolve()
 
     # Use data/screenshots relative to input file's directory
@@ -555,7 +560,7 @@ def main() -> None:
         segments = extract_segments(data)
 
     # Save segments to individual files (similar to processed_trajectory_segments)
-    output_dir = output_path.with_name(f"{output_path.stem}")
+    output_dir = output_base / "annotated"
     save_segments(
         segments,
         output_file=None,  # Already saved above

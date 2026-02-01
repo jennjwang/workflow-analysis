@@ -376,3 +376,54 @@ def save_segments(
         for idx, segment in enumerate(segments):
             save_json(segment, output_dir / f"{idx}.json")
 
+
+# ---------------------------------------------------------------------------
+# Statistics helpers
+
+def calculate_percentile(sorted_data: list[float], percentile: float) -> float:
+    """
+    Calculate percentile from sorted data.
+    
+    Args:
+        sorted_data: Sorted list of numeric values
+        percentile: Percentile value (0.0-1.0)
+        
+    Returns:
+        Percentile value
+    """
+    if not sorted_data:
+        return 0.0
+    index = int(len(sorted_data) * percentile)
+    return sorted_data[min(index, len(sorted_data) - 1)]
+
+
+def calculate_median(sorted_data: list[float]) -> float:
+    """
+    Calculate median from sorted data.
+    
+    Args:
+        sorted_data: Sorted list of numeric values
+        
+    Returns:
+        Median value
+    """
+    if not sorted_data:
+        return 0.0
+    n = len(sorted_data)
+    if n % 2 == 1:
+        return sorted_data[n // 2]
+    return (sorted_data[n // 2 - 1] + sorted_data[n // 2]) / 2
+
+
+def format_duration(seconds: float) -> str:
+    """
+    Format duration in seconds to readable string.
+    
+    Args:
+        seconds: Duration in seconds
+        
+    Returns:
+        Formatted string with seconds and minutes
+    """
+    return f"{seconds:.2f}s ({seconds/60:.2f} min)"
+

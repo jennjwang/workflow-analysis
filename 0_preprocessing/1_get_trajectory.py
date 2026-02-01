@@ -1070,16 +1070,18 @@ def main():
         dst_suffix = args.state_dir.split('/')[-1]
         node_list = transfer_valid_states(node_list, src_suffix, dst_suffix)
 
-    # Determine output path
+    # Determine output path - organize into subdirectories
     if args.output_path:
         traj_path = os.path.abspath(os.path.expanduser(args.output_path))
         # If it's a directory, append the filename
         if os.path.isdir(traj_path) or (not os.path.exists(traj_path) and not traj_path.endswith('.json')):
             traj_path = os.path.join(traj_path, "processed_trajectory.json")
     else:
-        # Default: save in parent directory of data
+        # Default: save in 0_preprocessing subdirectory
         traj_dir = os.path.dirname(args.data)
-        traj_path = os.path.join(traj_dir, "processed_trajectory.json")
+        output_base = os.path.join(traj_dir, "0_preprocessing")
+        os.makedirs(output_base, exist_ok=True)
+        traj_path = os.path.join(output_base, "processed_trajectory.json")
     
     print(f"Saving trajectory of #{len(node_list)} steps to {traj_path}...")
     os.makedirs(os.path.dirname(traj_path), exist_ok=True)

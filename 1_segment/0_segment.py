@@ -35,7 +35,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Constants
-MAX_DIFF = 10_000.0
+MAX_DIFF = 10_0000.0
 REMERGE_SIM_THRESHOLD = 0.8  # min probability (0-1) that two screens are same session
 
 # A subaction typically involves:
@@ -75,13 +75,28 @@ def _compute_mse(img1: Image.Image, img2: Image.Image) -> float:
 
 
 def mse(image_path1: str | None, image_path2: str | None) -> float:
-    """Mean squared error between two screenshots."""
+    """Mean squared error between two screenshots. Resizes images to match if sizes differ."""
     if image_path1 is None or image_path2 is None:
+        print("Missing image paths")
         return MAX_DIFF
     img1 = load_image(image_path1)
     img2 = load_image(image_path2)
-    if img1 is None or img2 is None or img1.size != img2.size:
+    if img1 is None or img2 is None:
+        print("Invalid images: failed to load")
         return MAX_DIFF
+    
+    # Resize images to match if sizes differ (resize both to smaller dimensions to minimize distortion)
+    if img1.size != img2.size:
+        # Use the smaller dimensions to avoid upscaling artifacts
+        target_size = (
+            min(img1.size[0], img2.size[0]),
+            min(img1.size[1], img2.size[1])
+        )
+        if img1.size != target_size:
+            img1 = img1.resize(target_size, Image.Resampling.LANCZOS)
+        if img2.size != target_size:
+            img2 = img2.resize(target_size, Image.Resampling.LANCZOS)
+    
     return _compute_mse(img1, img2)
 
 
@@ -179,6 +194,7 @@ def annotate_transition_diffs(nodes: list[dict[str, Any]], verbose: bool = False
         if prev_path and curr_path:
             diff = mse(prev_path, curr_path)
         else:
+            print("Missing image paths for transition diff")
             diff = MAX_DIFF
         curr_state["transition_diff"] = diff
         transitions.append(diff)
@@ -331,9 +347,8 @@ def remerge_segments_iterative(
 ) -> list[dict[str, Any]]:
 
     pass_num = 0
-    while True:
+    while pass_num < 1:
         num_segments_before = len(segments)
-        # Collect similarities only on the first pass to avoid redundant computation
         segments, changed, similarities = remerge_segments(
             segments, sim_threshold, verbose, collect_similarities=True
         )
@@ -429,9 +444,17 @@ def run_segmentation(args: argparse.Namespace) -> list[dict[str, Any]]:
     segments = segment_per_step(nodes, threshold, args.verbose)
     num_segments_before_neural = len(segments)
 
+    # Organize outputs into subdirectories
+    # If trajectory is in 0_preprocessing, output to issue root; otherwise use trajectory parent
+    if trajectory_path.parent.name == "0_preprocessing":
+        output_base = trajectory_path.parent.parent / "1_segment"
+    else:
+        output_base = trajectory_path.parent / "1_segment"
+    output_base.mkdir(parents=True, exist_ok=True)
+    
     # Save MSE segments
-    output_file_mse = trajectory_path.with_name(f"{trajectory_path.stem}_segments_mse.json")
-    output_dir_mse = trajectory_path.with_name(f"{trajectory_path.stem}_segments_mse")
+    output_file_mse = output_base / "segments_mse.json"
+    output_dir_mse = output_base / "segments_mse"
     save_segments(
         segments,
         output_file=output_file_mse.expanduser().resolve(),
@@ -447,8 +470,8 @@ def run_segmentation(args: argparse.Namespace) -> list[dict[str, Any]]:
         )
 
     # Default outputs after neural remerge (or same as MSE if remerge disabled)
-    output_file = trajectory_path.with_name(f"{trajectory_path.stem}_segments.json")
-    output_dir = trajectory_path.with_name(f"{trajectory_path.stem}_segments")
+    output_file = output_base / "segments.json"
+    output_dir = output_base / "segments"
     save_segments(
         segments,
         output_file=output_file.expanduser().resolve(),
@@ -457,7 +480,7 @@ def run_segmentation(args: argparse.Namespace) -> list[dict[str, Any]]:
     
     # Save metadata to file
     if metadata_lines:
-        metadata_file = trajectory_path.with_name(f"{trajectory_path.stem}_segments_metadata.txt")
+        metadata_file = output_base / "segments_metadata.txt"
         with open(metadata_file, "w") as f:
             f.write("\n".join(metadata_lines))
         print(f"\n[SAVED] Metadata written to {metadata_file}")

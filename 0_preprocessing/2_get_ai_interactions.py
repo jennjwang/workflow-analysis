@@ -621,11 +621,14 @@ def main() -> None:
     if args.output_path:
         output_path = os.path.abspath(args.output_path)
     else:
+        # Organize into subdirectories
         if os.path.isdir(resolved_data_dir):
             base_dir = resolved_data_dir
         else:
             base_dir = os.path.dirname(resolved_data_dir)
-        output_path = os.path.join(base_dir, "ai_interactions.json")
+        output_base = os.path.join(base_dir, "0_preprocessing")
+        os.makedirs(output_base, exist_ok=True)
+        output_path = os.path.join(output_base, "ai_interactions.json")
 
     result = extract_ai_timeline(resolved_data_dir, output_path, indent=indent if indent is not None else None)
 
